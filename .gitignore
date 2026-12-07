@@ -13,3 +13,4 @@ logs/
 
 # DuckDB
 *.duckdb
+lab_hop/hop-project/data/
