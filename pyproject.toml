@@ -1,7 +1,7 @@
 [project]
 name = "ece-bigdata"
 version = "0.1.0"
-description = "Add your description here"
+description = "Big Data Framework labs (ECE 2026 fall)"
 readme = "README.md"
 authors = [
     { name = "a-correia-ece", email = "astrid.correia@edu.ece.fr" }
