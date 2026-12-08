@@ -1,115 +1,115 @@
-# TP 3 — DuckDB et Parquet
+# Lab 3 - DuckDB and Parquet
 
-## 1. Requêtes SQL
+## 1. SQL queries
 
-### 1.1 Moyennes
+### 1.1 Averages
 
-Le nombre moyen de commandes par utilisateur est de **56,58**. La quantité moyenne par commande est d'environ **3,045 produits**.
+The average number of orders per user is **56.58**. The average quantity per order is about **3.045 products**.
 
-### 1.2 Première et dernière commande
+### 1.2 First and last order
 
-Pour chaque utilisateur, on récupère la date de sa première commande et celle de sa dernière commande. On calcule ensuite le nombre de jours entre les deux dates.
+For each user, we get the date of their first order and of their last order. Then we compute the number of days between the two dates.
 
-D'après les résultats obtenus, la différence ne dépasse pas 5 jours.
+From the results, the difference is never more than 5 days.
 
-### 1.3 Quantités selon l'heure
+### 1.3 Quantities by hour
 
-L'heure avec la plus grande quantité commandée est **6 h**, avec 385 unités pour 118 commandes. La deuxième heure est 15 h, avec 382 unités.
+The hour with the highest ordered quantity is **6 am**, with 385 units for 118 orders. The second one is 3 pm, with 382 units.
 
-### 1.4 Évolution des ventes avec LAG
+### 1.4 Sales evolution with LAG
 
-La fonction `LAG` permet de comparer les quantités vendues avec celles du mois précédent.
+The `LAG` function compares the quantities sold with the ones of the previous month.
 
-| Produit | Janvier | Février | Mars | Avril |
+| Product | January | February | March | April |
 |---|---:|---:|---:|---:|
-| bread | 315 | 362 (+14,92 %) | 411 (+13,54 %) | 332 (-19,22 %) |
-| brioche | 431 | 350 (-18,79 %) | 333 (-4,86 %) | 310 (-6,91 %) |
-| cookie | 376 | 371 (-1,33 %) | 340 (-8,36 %) | 278 (-18,24 %) |
-| croissant | 360 | 392 (+8,89 %) | 385 (-1,79 %) | 386 (+0,26 %) |
-| donut | 438 | 314 (-28,31 %) | 321 (+2,23 %) | 317 (-1,25 %) |
-| drink | 377 | 365 (-3,18 %) | 402 (+10,14 %) | 349 (-13,18 %) |
+| bread | 315 | 362 (+14.92 %) | 411 (+13.54 %) | 332 (-19.22 %) |
+| brioche | 431 | 350 (-18.79 %) | 333 (-4.86 %) | 310 (-6.91 %) |
+| cookie | 376 | 371 (-1.33 %) | 340 (-8.36 %) | 278 (-18.24 %) |
+| croissant | 360 | 392 (+8.89 %) | 385 (-1.79 %) | 386 (+0.26 %) |
+| donut | 438 | 314 (-28.31 %) | 321 (+2.23 %) | 317 (-1.25 %) |
+| drink | 377 | 365 (-3.18 %) | 402 (+10.14 %) | 349 (-13.18 %) |
 
-On remarque que les ventes de pain augmentent jusqu'en mars, puis baissent en avril. Les ventes de cookies diminuent chaque mois après janvier. Les croissants restent plutôt stables.
+Bread sales go up until March, then go down in April. Cookie sales go down every month after January. Croissants stay quite stable.
 
-### 1.5 Utilisateurs ayant commandé tous les produits
+### 1.5 Users who ordered every product
 
-**45 utilisateurs sur 50** ont commandé les six produits, soit 90 % des utilisateurs.
+**45 users out of 50** ordered the six products, so 90 % of the users.
 
-## 2. Export Parquet et partitionnement
+## 2. Parquet export and partitioning
 
-J'ai exporté les commandes au format Parquet sur S3, en créant un dossier par produit.
+I exported the orders as Parquet on S3, with one folder per product.
 
-Quand on cherche un produit précis, DuckDB peut lire uniquement le fichier correspondant au lieu de lire les six fichiers. Le test avec `EXPLAIN ANALYZE` a confirmé que seul 1 fichier sur 6 était lu.
+When we look for one product, DuckDB can read only the matching file instead of the six files. The test with `EXPLAIN ANALYZE` confirmed that only 1 file out of 6 was read.
 
-Partitionner par UUID serait une mauvaise idée, car presque chaque commande possède un UUID différent. Cela créerait beaucoup trop de petits fichiers.
+Partitioning by UUID would be a bad idea, because almost every order has a different UUID. It would create way too many small files.
 
-Pour des commandes qui augmentent chaque jour, je choisirais plutôt la date, par exemple une partition par mois. Cela permettrait de retrouver plus facilement les commandes d'une période donnée.
+For orders that keep growing every day, I would rather choose the date, for example one partition per month. It makes it easier to find the orders of a given period.
 
-## 3. CSV et Parquet à grande échelle
+## 3. CSV and Parquet at scale
 
-### 3.1 Nombre de commandes
+### 3.1 Number of orders
 
-Le fichier généré avec 5 000 utilisateurs contient **252 416 commandes**. Le TP donne un exemple avec 999 490 commandes, mais les résultats ci-dessous correspondent au fichier que j'ai obtenu.
+The file generated with 5,000 users contains **252,416 orders**. The lab gives an example with 999,490 orders, but the results below are the ones of the file I got.
 
-### 3.2 Taille des fichiers
+### 3.2 File size
 
-| Format | Taille |
+| Format | Size |
 |---|---:|
-| CSV | 29 574 123 octets (environ 29,6 Mo) |
-| Parquet | 11 532 863 octets (environ 11,5 Mo) |
+| CSV | 29,574,123 bytes (about 29.6 MB) |
+| Parquet | 11,532,863 bytes (about 11.5 MB) |
 
-Le fichier Parquet est environ **61 % plus petit** que le CSV. Il prend donc moins de place sur S3.
+The Parquet file is about **61 % smaller** than the CSV, so it takes less space on S3.
 
-### 3.3 Temps de lecture
+### 3.3 Read time
 
-| Requête | Données lues | Temps |
+| Query | Data read | Time |
 |---|---:|---:|
-| Agrégation CSV | 28,2 MiB | 1,18 s |
-| Agrégation Parquet | 203,5 KiB | 0,345 s |
-| Filtre sur la date en Parquet | 16,0 KiB | 0,299 s |
+| CSV aggregation | 28.2 MiB | 1.18 s |
+| Parquet aggregation | 203.5 KiB | 0.345 s |
+| Date filter on Parquet | 16.0 KiB | 0.299 s |
 
-L'agrégation sur Parquet est environ **3,4 fois plus rapide** que celle sur CSV dans mes tests.
+In my tests, the aggregation on Parquet is about **3.4 times faster** than on CSV.
 
-Avec le CSV, DuckDB doit télécharger et analyser le texte du fichier. Avec Parquet, il peut lire seulement les colonnes utiles et les données sont compressées. Cela réduit les transferts réseau et le temps de traitement. La mesure du temps total ne permet toutefois pas de séparer précisément ces deux effets.
+With the CSV, DuckDB has to download and parse the text of the whole file. With Parquet, it can read only the useful columns and the data is compressed. This reduces the network transfer and the processing time. But measuring only the total time doesn't let us separate these two effects precisely.
 
-### 3.4 Métadonnées et filtre sur les dates
+### 3.4 Metadata and date filter
 
-Le fichier Parquet contient trois groupes de lignes. Les dates observées vont de 2020 à 2048 environ.
+The Parquet file contains three row groups. The dates go from about 2020 to 2048.
 
-Le filtre `date >= '2100-01-01'` renvoie **0 ligne**, car les dates du fichier sont toutes antérieures à 2100. DuckDB peut utiliser les dates minimales et maximales stockées dans les métadonnées pour éviter de lire les groupes qui ne correspondent pas au filtre.
+The filter `date >= '2100-01-01'` returns **0 rows**, because all the dates in the file are before 2100. DuckDB can use the min and max dates stored in the metadata to skip the row groups that don't match the filter.
 
-Si les commandes étaient mélangées au hasard, les dates seraient réparties dans davantage de groupes. DuckDB aurait alors plus de mal à ignorer certains groupes et le filtre pourrait être moins efficace.
+If the orders were shuffled randomly, the dates would be spread over more row groups. DuckDB would then have a harder time skipping groups and the filter could be less efficient.
 
-## 4. Questions sur les données et la sécurité
+## 4. Questions on data and security
 
-### 4.1 Secret S3
+### 4.1 S3 secret
 
-Le fichier du secret contient des informations qui permettent d'accéder à S3. Si quelqu'un peut lire ce fichier, il peut essayer d'utiliser ces informations pour accéder aux données.
+The secret file contains information that gives access to S3. If someone can read this file, they can try to use it to access the data.
 
-Sur Onyxia, le risque est limité par l'isolation des environnements et par l'utilisation d'identifiants temporaires. Mais un autre processus exécuté avec le même utilisateur peut aussi accéder au fichier.
+On Onyxia, the risk is limited by the isolation of the environments and by the temporary credentials. But another process running as the same user can also access the file.
 
-Pour un Job Kubernetes, je donnerais uniquement les droits S3 nécessaires au travail demandé. J'utiliserais un mécanisme d'identité ou un secret Kubernetes avec des accès limités, sans mettre les identifiants dans le code ou dans Git.
+For a Kubernetes Job, I would only give the S3 rights needed for the task. I would use an identity mechanism or a Kubernetes secret with limited access, without putting the credentials in the code or in Git.
 
-### 4.2 Approximation et types des colonnes
+### 4.2 Approximation and column types
 
-`approx_unique` donne une estimation du nombre de valeurs différentes. Le résultat n'est donc pas forcément exact : il indique par exemple 40 utilisateurs au lieu de 50, et 3167 UUID au lieu de 2829.
+`approx_unique` gives an estimate of the number of distinct values, so the result is not always exact: for example it shows 40 users instead of 50, and 3167 UUIDs instead of 2829.
 
-DuckDB détecte les types des colonnes en lisant un échantillon du CSV. Si les premières lignes ne représentent pas bien le reste du fichier, certaines valeurs peuvent être mal interprétées ou provoquer des erreurs. On peut alors définir les types des colonnes manuellement.
+DuckDB detects the column types by reading a sample of the CSV. If the first rows don't represent the rest of the file well, some values can be misread or cause errors. In that case we can define the column types manually.
 
-### 4.3 Compression Parquet
+### 4.3 Parquet compression
 
-Les UUID sont presque tous différents et difficiles à compresser. À l'inverse, une colonne avec peu de valeurs différentes, comme le produit, se compresse mieux.
+UUIDs are almost all different and hard to compress. On the other hand, a column with few distinct values, like the product, compresses better.
 
-Certaines colonnes peuvent être légèrement plus grosses après compression, car le format doit aussi stocker des informations supplémentaires. Sur de petites colonnes, ce coût peut être supérieur au gain de compression.
+Some columns can be a bit bigger after compression, because the format also has to store extra information. On small columns, this cost can be higher than what the compression saves.
 
 ## 5. Python
 
-J'ai créé un script Python qui produit un rapport mensuel et permet de filtrer les résultats par produit.
+I wrote a Python script that produces a monthly report and can filter the results by product.
 
-Il fonctionne avec les données Parquet partitionnées et renvoie un DataFrame. Le TP demande plutôt de lire `bronze/orders.csv` et d'afficher le mois, le nombre de commandes et la quantité totale. Mon script est donc une version un peu différente de celle demandée.
+It works with the partitioned Parquet data and returns a DataFrame. The lab asks instead to read `bronze/orders.csv` and print the month, the number of orders and the total quantity, so my script is a slightly different version from the one asked.
 
 ## Conclusion
 
-Ce TP m'a permis de faire des requêtes SQL avec DuckDB, de stocker les données en Parquet sur S3 et de comparer les performances avec le CSV.
+In this lab I ran SQL queries with DuckDB, stored the data as Parquet on S3 and compared the performance with CSV.
 
-Dans mes tests, Parquet prend environ 61 % de place en moins et l'agrégation est environ 3,4 fois plus rapide. Le partitionnement permet aussi d'éviter de lire les fichiers qui ne sont pas utiles.
+In my tests, Parquet takes about 61 % less space and the aggregation is about 3.4 times faster. Partitioning also avoids reading files that are not needed.

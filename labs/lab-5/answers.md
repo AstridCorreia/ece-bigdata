@@ -1,73 +1,73 @@
-# Lab 5 - Introduction à l'API RDD de Spark
+# Lab 5 - Introduction to the Spark RDD API
 
 ## RDD creation and partitions
 
-### Qu'est-ce qui décide du nombre de partitions choisi par défaut par `textFile()` pour un fichier de cette taille ?
-J'obtiens 2 partitions pour `users.csv` et pour `orders.csv`. `textFile()` découpe le fichier selon la taille des blocs (128 Mo par défaut), mais il utilise aussi un minimum de partitions, `minPartitions = min(defaultParallelism, 2)`. Nos fichiers font moins de 1 Mo, donc c'est ce minimum de 2 qui s'applique.
+### What decides the number of partitions `textFile()` picks by default, for a file this size?
+I get 2 partitions for `users.csv` and for `orders.csv`. `textFile()` splits the file according to the block size (128 MB by default), but it also uses a minimum number of partitions, `minPartitions = min(defaultParallelism, 2)`. Our files are smaller than 1 MB, so it's this minimum of 2 that applies.
 
-### `repartition()` et `coalesce()` changent tous les deux le nombre de partitions. Lequel fait un shuffle ?
-`repartition()` fait toujours un shuffle : les données sont redistribuées sur toutes les nouvelles partitions (ici on passe de 2 à 8). `coalesce()` ne fait pas de shuffle par défaut : il ne peut que diminuer le nombre de partitions en fusionnant des partitions voisines, donc c'est moins cher.
+### `repartition()` and `coalesce()` both change the partition count. Which one shuffles data, and which one doesn't?
+`repartition()` always shuffles: the data is redistributed over all the new partitions (here from 2 to 8). `coalesce()` doesn't shuffle by default: it can only reduce the number of partitions by merging neighbouring partitions, so it's cheaper.
 
 ## Lazy evaluation and lineage
 
-`toDebugString()` affiche seulement le lineage (`HadoopRDD` -> `MapPartitionsRDD` -> `PythonRDD`, 2 partitions) : rien n'est encore lu tant qu'on n'a pas lancé d'action. Le `count()` donne 2829 commandes.
+`toDebugString()` only shows the lineage (`HadoopRDD` -> `MapPartitionsRDD` -> `PythonRDD`, 2 partitions): nothing is read yet as long as no action is run. The `count()` gives 2829 orders.
 
-### Si on appelle `orders_data.count()` une 2e fois, est-ce que la Spark UI affiche un nouveau stage ? Pourquoi ?
-Oui. Chaque `count()` crée un nouveau job avec son propre stage, et dans la Spark UI les deux stages ont lu 417.9 KiB en entrée. Spark ne garde pas les résultats des transformations : à chaque action, il refait tout le lineage depuis le fichier (lecture + filtre).
+### Call `orders_data.count()` a second time. Does the Spark UI show a new stage? Why?
+Yes. Each `count()` creates a new job with its own stage, and in the Spark UI both stages read 417.9 KiB of input. Spark doesn't keep the results of the transformations: on each action, it replays the whole lineage from the file (read + filter).
 
-### À quel moment `.cache()` changerait cette réponse ?
-Si on met `.cache()` sur `orders_data` avant le premier `count()`. Le premier `count()` calcule les partitions et les garde en mémoire, et le deuxième lit directement le cache au lieu de relire et refiltrer le fichier CSV.
+### At which point in this notebook would `.cache()` change that answer?
+If we put `.cache()` on `orders_data` before the first `count()`. The first `count()` computes the partitions and keeps them in memory, and the second one reads the cache directly instead of reading and filtering the CSV file again.
 
 ## The cost of no schema: the multiline address
 
-`textFile()` lit 101 lignes dans `users.csv` alors qu'il n'y a que 50 utilisateurs : 1 ligne d'en-tête + 2 lignes par utilisateur, parce que chaque adresse contient un retour à la ligne. Après le filtre sur l'UUID en début de ligne, on retrouve bien 50 utilisateurs.
+`textFile()` reads 101 lines in `users.csv` while there are only 50 users: 1 header line + 2 lines per user, because each address contains a line break. After the filter on the UUID at the start of the line, we get 50 users.
 
-### Pourquoi `spark.read.csv(multiLine=True)` n'a pas ce problème alors que `sc.textFile()` l'a ?
-Le lecteur CSV comprend le format : il sait qu'un champ entre guillemets peut contenir un retour à la ligne, donc il lit des enregistrements et pas des lignes. `textFile()` coupe juste à chaque `\n`, sans rien savoir du CSV ni des guillemets.
+### Why does `spark.read.csv(multiLine=True)` not have this problem, while `sc.textFile()` does?
+The CSV reader understands the format: it knows that a quoted field can contain a line break, so it reads records and not lines. `textFile()` just cuts at each `\n`, without knowing anything about CSV or quotes.
 
-### Qu'est-ce qui doit être vrai pour qu'un format soit lisible sans risque par un lecteur ligne par ligne comme `textFile()` ?
-Il faut qu'un enregistrement corresponde exactement à une ligne, sans retour à la ligne à l'intérieur des valeurs. C'est le cas par exemple du JSON Lines ou d'un CSV sans champs multilignes.
+### In general terms, what has to be true of a file format for a line-oriented reader like `textFile()` to be safe to use on it?
+One record has to be exactly one line, with no line break inside the values. That's the case for JSON Lines, for example, or for a CSV without multiline fields.
 
 ## Manual parsing of orders
 
-### Que se passerait-il dans cette cellule si une ligne de `orders.csv` avait une virgule en trop dans `product` ?
-`line.split(",")` renverrait 6 valeurs au lieu de 5, et la ligne `order_id, user_id, date, quantity, product = ...` lèverait une erreur `ValueError: too many values to unpack`. L'erreur n'apparaîtrait pas à la lecture mais à la première action qui touche cette ligne, et tout le job planterait.
+### What would happen to this cell if one line in `orders.csv` had an extra comma inside `product`?
+`line.split(",")` would return 6 values instead of 5, and the line `order_id, user_id, date, quantity, product = ...` would raise `ValueError: too many values to unpack`. The error wouldn't show up when reading but at the first action that touches this line, and the whole job would crash.
 
-### Où l'API DataFrame fait-elle la vérification équivalente, et quand ?
-Dans le lecteur CSV, quand les données sont lues pendant l'exécution d'une action. Il gère les guillemets, donc une virgule dans une valeur entre guillemets ne pose pas de problème, et il convertit les colonnes selon le schéma. Selon l'option `mode`, une ligne invalide devient NULL (`PERMISSIVE`, par défaut), est ignorée (`DROPMALFORMED`) ou fait échouer le job (`FAILFAST`). En plus, les erreurs de colonnes ou de types dans la requête sont détectées avant l'exécution, quand Spark analyse le plan.
+### Where does the DataFrame API perform the equivalent check, and when?
+In the CSV reader, when the data is read while an action runs. It handles quotes, so a comma inside a quoted value is not a problem, and it converts the columns according to the schema. Depending on the `mode` option, an invalid row becomes NULL (`PERMISSIVE`, the default), is dropped (`DROPMALFORMED`) or makes the job fail (`FAILFAST`). Also, column or type errors in the query are detected before execution, when Spark analyses the plan.
 
 ## Key-value RDDs: total quantity per user
 
-`reduceByKey` et `groupByKey` donnent les mêmes totaux par utilisateur. Dans la Spark UI, le stage de `reduceByKey` écrit 2.5 KiB de shuffle, contre 6.1 KiB pour `groupByKey`, soit environ 2,4 fois plus.
+`reduceByKey` and `groupByKey` give the same totals per user. In the Spark UI, the `reduceByKey` stage writes 2.5 KiB of shuffle, against 6.1 KiB for `groupByKey`, so about 2.4 times more.
 
-### `reduceByKey` combine les valeurs dans chaque partition avant le shuffle. Qu'est-ce que `groupByKey` envoie à la place, et pourquoi c'est plus cher ?
-`groupByKey` envoie toutes les paires (user_id, quantity) une par une dans le shuffle, donc les 2829 quantités, et ne fait la somme qu'à la fin. `reduceByKey` fait déjà une somme partielle dans chaque partition et n'envoie qu'un total par utilisateur et par partition. Moins de données passent par le réseau et sur le disque, donc c'est plus rapide et ça utilise moins de mémoire.
+### `reduceByKey` combines values on each partition before shuffling. What does `groupByKey` shuffle instead, and why is that more expensive?
+`groupByKey` sends all the (user_id, quantity) pairs one by one through the shuffle, so the 2829 quantities, and only computes the sum at the end. `reduceByKey` already does a partial sum in each partition and only sends one total per user and per partition. Less data goes through the network and the disk, so it's faster and uses less memory.
 
-### Pour quelles agrégations `groupByKey` serait inévitable ?
-Quand on a besoin de toutes les valeurs d'une clé en même temps et qu'on ne peut pas les combiner petit à petit : par exemple calculer une médiane, trier toutes les commandes d'un utilisateur, ou garder la liste complète de ses commandes.
+### For which aggregations would `groupByKey` be unavoidable, `reduceByKey` not being able to express them?
+When we need all the values of a key at the same time and can't combine them step by step: for example computing a median, sorting all the orders of a user, or keeping the full list of their orders.
 
 ## Manual deduplication
 
-Avant et après la déduplication, on a 2829 commandes : le générateur ne crée pas de doublons.
+Before and after the deduplication, there are 2829 orders: the generator doesn't create duplicates.
 
-### Dans la window function, `partitionBy()` est une transformation large qui regroupe les lignes d'un même `order_id` sur la même partition. Qu'est-ce qui joue ce rôle ici ?
-C'est le `reduceByKey` sur la clé `order_id` : il fait un shuffle qui envoie toutes les commandes avec le même `order_id` dans la même partition, puis applique `most_recent` pour n'en garder qu'une.
+### `partitionBy()` in the window function is described as a wide transformation, shuffling rows so every row of a given `order_id` lands on the same partition. What plays that role here?
+The `reduceByKey` on the `order_id` key: it does a shuffle that sends all the orders with the same `order_id` to the same partition, then applies `most_recent` to keep only one.
 
-### Quelle version exprime le plus directement l'intention ?
-La window function. `row_number() over (partition by order_id order by ordered_at desc) = 1` dit clairement "garder la commande la plus récente pour chaque order_id". Avec `reduceByKey`, il faut écrire une fonction à part et comprendre qu'elle compare les éléments deux par deux.
+### Which version states the intent more directly: the window function, or the `reduceByKey` with a custom combiner?
+The window function. `row_number() over (partition by order_id order by ordered_at desc) = 1` clearly says "keep the most recent order for each order_id". With `reduceByKey`, we have to write a separate function and understand that it compares the elements two by two.
 
 ## Joining orders with users
 
-La jointure donne 2829 commandes enrichies avec le username de l'utilisateur.
+The join gives 2829 orders enriched with the username of the user.
 
-### Qu'est-ce qui devrait être vrai sur le partitionnement de `orders_kv` et `users_kv` pour que Spark évite le shuffle ?
-Il faudrait que les deux RDD soient déjà partitionnés de la même façon sur la clé `user_id`, avec le même partitioner et le même nombre de partitions (par exemple avec `partitionBy()` sur les deux avant la jointure). Les lignes avec la même clé seraient déjà dans la même partition, et Spark pourrait joindre partition par partition.
+### `join()` is a wide transformation on both RDDs. What would need to be true of how `orders_kv` and `users_kv` are partitioned for Spark to skip the shuffle?
+Both RDDs would need to be already partitioned the same way on the `user_id` key, with the same partitioner and the same number of partitions (for example with `partitionBy()` on both before the join). Rows with the same key would already be in the same partition, and Spark could join partition by partition.
 
-### Si on remplace `join()` par `leftOuterJoin()`, que se passe-t-il si un `user_id` de `orders` n'a pas d'utilisateur correspondant ?
-Avec `join()`, la commande disparaît du résultat. Avec `leftOuterJoin()`, elle est gardée et le username vaut `None`. Ici, j'ai compté les commandes avec `None` après le `leftOuterJoin()` et j'obtiens 0 : toutes les commandes ont un utilisateur.
+### Replace `join()` with `leftOuterJoin()`. What changes in the result if a `user_id` in `orders` has no matching user?
+With `join()`, the order disappears from the result. With `leftOuterJoin()`, it's kept and the username is `None`. Here, I counted the orders with `None` after the `leftOuterJoin()` and I get 0: every order has a user.
 
-### Quel est le risque d'appeler `.collect()` directement sur `enriched` avec un dataset beaucoup plus gros ?
-`collect()` ramène toutes les données sur le driver. Sur un gros dataset, ça ne tient pas en mémoire et le driver plante (OutOfMemoryError). Il vaut mieux d'abord filtrer ou agréger, utiliser `take()`, ou écrire le résultat sur S3.
+### `enriched` is not yet filtered or aggregated. What is the risk of calling `.collect()` on it directly, on a dataset much larger than this one?
+`collect()` brings all the data back to the driver. On a big dataset, it doesn't fit in memory and the driver crashes (OutOfMemoryError). It's better to filter or aggregate first, use `take()`, or write the result to S3.
 
 ## Note
-La Spark UI passe par le proxy de VS Code sur Onyxia : il faut lancer PySpark avec `--conf spark.ui.proxyBase=/proxy/4040` et ouvrir `<url du service>/proxy/4040/`, sinon on a une page "Not found".
+The Spark UI goes through the VS Code proxy on Onyxia: PySpark has to be started with `--conf spark.ui.proxyBase=/proxy/4040` and opened at `<service url>/proxy/4040/`, otherwise we get a "Not found" page.

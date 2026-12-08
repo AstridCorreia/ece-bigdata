@@ -1,70 +1,70 @@
-# Lab 6 - Bronze to silver avec les DataFrames Spark
+# Lab 6 - Bronze to silver with Spark DataFrames
 
-Le code exécuté est dans `labs/lab-6/spark_silver.py` (lancé dans le shell PySpark avec `exec(open(...).read())`, parce que coller les cellules une par une dans le terminal du navigateur coupait les lignes trop longues).
+The code I ran is in `labs/lab-6/spark_silver.py` (run in the PySpark shell with `exec(open(...).read())`, because pasting the cells one by one in the browser terminal cut the long lines).
 
 ## SparkSession with S3 access
 
-### Les identifiants sont temporaires. Que se passe-t-il pour un job Spark en cours si le service est redémarré au milieu du lab, et pourquoi ?
-Le job est perdu : Spark tourne en mode `local[*]` dans le service, donc le driver et les executors sont tués avec lui. Au redémarrage, Onyxia donne de nouveaux identifiants, il faut relancer la session et tout recalculer (les DataFrames ne sont que des plans en mémoire). Et même sans redémarrage, les identifiants sont lus une seule fois au démarrage de la session : s'ils expirent pendant un long job, les accès S3 commencent à échouer avec des erreurs 403.
+### The credentials are temporary. What happens to a running Spark job if the service is restarted mid-lab, and why?
+The job is lost: Spark runs in `local[*]` mode inside the service, so the driver and the executors are killed with it. After the restart, Onyxia gives new credentials, so we have to start the session again and recompute everything (DataFrames are only plans in memory). And even without a restart, the credentials are read only once when the session starts: if they expire during a long job, the S3 accesses start failing with 403 errors.
 
-### Pourquoi `SimpleAWSCredentialsProvider` ne marche pas ici, alors qu'il marchait sans session token ?
-Il n'utilise que l'access key et la secret key. Les identifiants d'Onyxia sont des identifiants STS temporaires, qui ne sont valides qu'avec le session token. Sans le token, S3 refuse la requête (403). `TemporaryAWSCredentialsProvider` envoie les trois.
+### Why does a plain `SimpleAWSCredentialsProvider` fail here, while it worked in setups without a session token?
+It only uses the access key and the secret key. Onyxia's credentials are temporary STS credentials, which are only valid with the session token. Without the token, S3 refuses the request (403). `TemporaryAWSCredentialsProvider` sends all three.
 
 ## Silver layer
 
-Résultats : 2829 commandes, 2832 après avoir ajouté 3 doublons, et 2829 après la déduplication avec `row_number()`. La version Spark SQL donne le même résultat que la version DataFrame.
+Results: 2829 orders, 2832 after adding 3 duplicates, and 2829 after the deduplication with `row_number()`. The Spark SQL version gives the same result as the DataFrame version.
 
-### Expliquer le résultat de la requête par État
-La requête compte les utilisateurs par État et combien n'ont pas de ville. Les utilisateurs sont répartis au hasard sur beaucoup d'États (3 au maximum par État). Les seuls qui ont des villes manquantes sont AE (3 sur 3) et AP (2 sur 2) : ce sont des adresses militaires du type "DPO AP 09617", qui n'ont pas de ville, donc la regex ne trouve rien et `city` est à NULL.
+### Explain the result of the query by state
+The query counts the users per state and how many have no city. The users are spread randomly over a lot of states (3 at most per state). The only ones with missing cities are AE (3 out of 3) and AP (2 out of 2): these are military addresses like "DPO AP 09617", which have no city, so the regex finds nothing and `city` is NULL.
 
-### DataFrame ou SQL : lequel choisir pour une exploration rapide, et lequel pour un modèle réutilisé par plusieurs collègues ?
-Pour une exploration rapide, je prendrais Spark SQL : c'est plus rapide à écrire et tout le monde sait lire du SQL. Pour un modèle réutilisé, je prendrais l'API DataFrame : on peut découper le code en fonctions Python, le tester, le réutiliser et les erreurs sont visibles plus tôt dans l'éditeur. Les deux donnent de toute façon le même plan Catalyst, donc ce n'est pas une question de performance.
+### Compare the DataFrame and SQL cells above. Which one would you choose for a one-off exploration, and which for a model reused by several colleagues? Why?
+For a quick exploration, I would pick Spark SQL: it's faster to write and everyone can read SQL. For a reused model, I would pick the DataFrame API: we can split the code into Python functions, test it, reuse it, and errors show up earlier in the editor. Anyway both give the same Catalyst plan, so it's not a question of performance.
 
-### `regexp_extract()` renvoie une chaîne vide au lieu de NULL. Où ailleurs ce comportement pourrait donner un résultat faux sans qu'on le voie ?
-Sur `state` et `zip_code`, qui sont aussi extraits avec `regexp_extract()` et qu'on n'a pas convertis en NULL. Si une adresse ne correspondait pas au format, on aurait un État "" au lieu de NULL : il apparaîtrait comme un groupe à part dans un `groupBy("state")`, et un test "not null" passerait alors qu'il manque la valeur.
+### `regexp_extract()` returned an empty string instead of `NULL` on no match. Where else in this notebook could that same behavior silently produce a wrong result if left unhandled?
+On `state` and `zip_code`, which are also extracted with `regexp_extract()` and that we didn't convert to NULL. If an address didn't match the format, we would get a state "" instead of NULL: it would show up as a separate group in a `groupBy("state")`, and a "not null" test would pass even though the value is missing.
 
 ## Write the silver layer as Parquet
 
-### Combien de part-files sous `users.parquet/`, et pourquoi ?
-Un seul `part-00000-...snappy.parquet` par table, plus un fichier `_SUCCESS`. Spark écrit un fichier par partition, et les données sont petites : le CSV est lu en une seule partition (avec `multiLine=True` le fichier ne peut pas être découpé), et après le shuffle de la déduplication, Spark (AQE) regroupe les petites partitions en une seule.
+### List the objects written under `silver/users.parquet/`. How many part-files are there, and why?
+Only one `part-00000-...snappy.parquet` per table, plus a `_SUCCESS` file. Spark writes one file per partition, and the data is small: the CSV is read as a single partition (with `multiLine=True` the file can't be split), and after the shuffle of the deduplication, Spark (AQE) merges the small partitions into one.
 
-### `coalesce(1)` avant l'écriture donnerait un seul fichier. Qu'est-ce qu'on perd sur un plus gros dataset ?
-Le parallélisme : une seule tâche doit écrire toutes les données, donc c'est lent et ça peut manquer de mémoire, pendant que les autres cœurs ne font rien. Les lecteurs ont aussi moins de facilité à lire le fichier en parallèle.
+### `coalesce(1)` before `.write` would produce a single file. What do you lose by doing that on a larger dataset?
+Parallelism: a single task has to write all the data, so it's slow and can run out of memory, while the other cores do nothing. Readers also have a harder time reading the file in parallel.
 
 ## Write the silver layer as Iceberg tables
 
-La table `lab.silver.orders` a 1 snapshot et 1 fichier de données (2829 lignes, 84 Ko). La relecture des tables Iceberg donne bien 50 utilisateurs et 2829 commandes.
+The `lab.silver.orders` table has 1 snapshot and 1 data file (2829 rows, 84 KB). Reading the Iceberg tables back gives 50 users and 2829 orders.
 
-### Comparer `silver/spark/orders.parquet/` et `warehouse/silver/orders/`. Quels fichiers contiennent les données et lesquels décrivent la table ?
-`silver/spark/orders.parquet/` ne contient que le fichier de données et `_SUCCESS`. Dans `warehouse/silver/orders/`, les données sont dans `data/` (fichiers Parquet), et `metadata/` décrit la table : `v1.metadata.json` (schéma, partitionnement, liste des snapshots), `snap-....avro` (la manifest list du snapshot), `...-m0.avro` (le manifest qui liste les fichiers de données avec leurs stats) et `version-hint.text` (le numéro de la version courante).
+### Compare `silver/orders.parquet/` and `warehouse/silver/orders/`. Which files hold the data, and which ones describe the table?
+`silver/spark/orders.parquet/` only contains the data file and `_SUCCESS`. In `warehouse/silver/orders/`, the data is in `data/` (Parquet files), and `metadata/` describes the table: `v1.metadata.json` (schema, partitioning, list of snapshots), `snap-....avro` (the manifest list of the snapshot), `...-m0.avro` (the manifest that lists the data files with their stats) and `version-hint.text` (the number of the current version).
 
-### Un 2e job écrase le dossier Parquet pendant qu'une requête le lit. Que voit le lecteur ? Qu'est-ce qui change avec Iceberg ?
-Avec Parquet, l'écriture en mode overwrite supprime les anciens fichiers puis écrit les nouveaux : le lecteur peut voir un mélange des deux, un dossier à moitié vide ou planter avec un fichier introuvable. Avec Iceberg, les nouveaux fichiers sont écrits à côté, puis le commit change le pointeur vers la nouvelle version des métadonnées en une seule fois. Le lecteur continue de lire le snapshot qu'il avait au début, qui reste complet et cohérent.
+### A second job overwrites the Parquet directory while a query is reading it. What does the reader see? What changes with an Iceberg table?
+With Parquet, writing in overwrite mode deletes the old files then writes the new ones: the reader can see a mix of both, a half-empty folder, or crash on a missing file. With Iceberg, the new files are written next to the old ones, then the commit switches the pointer to the new metadata version in one go. The reader keeps reading the snapshot it had at the start, which stays complete and consistent.
 
-### Ici, le pointeur vers la version courante est un fichier dans le bucket. Que peut-il se passer si deux jobs commitent en même temps, et qu'apporterait un service de catalogue ?
-Les deux jobs peuvent écrire une nouvelle version des métadonnées en même temps et mettre à jour `version-hint.text` : S3 n'a pas de renommage atomique, donc un des deux commits peut écraser l'autre et ses données sont perdues. Un service de catalogue (REST, Nessie, Hive Metastore, Glue...) fait le changement de pointeur de façon atomique (compare-and-swap) : le 2e commit est refusé et doit réessayer. Il permet aussi à plusieurs moteurs de partager la même table.
+### With this catalog, the pointer to the current version of a table is a file in the bucket. What can go wrong if two jobs commit at the same time, and what would a catalog service add?
+Both jobs can write a new metadata version at the same time and update `version-hint.text`: S3 has no atomic rename, so one of the two commits can overwrite the other and its data is lost. A catalog service (REST, Nessie, Hive Metastore, Glue...) switches the pointer atomically (compare-and-swap): the second commit is refused and has to retry. It also lets several engines share the same table.
 
 ## Compare with the dbt lab
 
-Les deux couches silver contiennent les mêmes données : 2829 commandes pour 8615 unités, et 50 utilisateurs, avec dbt comme avec Spark. Mes exports dbt s'appellent `silver/dbt/orders.parquet` et `silver/dbt/users.parquet` (noms du lab dbt), j'ai donc adapté les chemins des requêtes DuckDB.
+Both silver layers contain the same data: 2829 orders for 8615 units, and 50 users, with dbt and with Spark. My dbt exports are called `silver/dbt/orders.parquet` and `silver/dbt/users.parquet` (names from the dbt lab), so I adapted the paths of the DuckDB queries.
 
-### Qu'est-ce qui diffère entre les deux schémas ? Spark n'a pas de type UUID : qu'a-t-on fait, et quelle conséquence pour ceux qui utilisent la couche silver ?
-Avec dbt, `order_id` et `user_id` sont en `uuid` et `ordered_at` en `timestamp with time zone`. Avec Spark, les identifiants sont en `varchar` (on les a castés en string) et `ordered_at` en `timestamp` sans fuseau. Les consommateurs doivent donc savoir que l'identifiant est une chaîne de 36 caractères : ça prend plus de place (le fichier orders fait 139 Ko avec Spark contre 72 Ko avec dbt) et il faut caster pour faire une jointure avec des données en UUID.
+### What differs between the two schemas? Spark has no `UUID` type: what did you do about it, and what is the consequence for the consumers of the silver layer?
+With dbt, `order_id` and `user_id` are `uuid` and `ordered_at` is `timestamp with time zone`. With Spark, the ids are `varchar` (we cast them to string) and `ordered_at` is a `timestamp` without time zone. So consumers need to know that the id is a 36-character string: it takes more space (the orders file is 139 KB with Spark against 72 KB with dbt) and it has to be cast to join with data in UUID.
 
-### Une sortie par modèle avec dbt, un dossier de part-files avec Spark : lequel est plus simple à lire, lequel passe à l'échelle ?
-Un seul fichier par modèle est plus simple à lire. Le dossier de part-files passe mieux à l'échelle : chaque tâche écrit son propre fichier en parallèle, et les lecteurs peuvent aussi lire les fichiers en parallèle. La plupart des outils savent lire un dossier avec `*.parquet`.
+### Compare the output layout: one object per model with dbt, one directory of part-files with Spark. Which one is easier for a consumer to read? Which one scales?
+One file per model is easier to read. The directory of part-files scales better: each task writes its own file in parallel, and readers can also read the files in parallel. Most tools can read a directory with `*.parquet`.
 
-### Le lab dbt valide la couche silver avec des tests. Qu'a-t-on utilisé ici, et que faudrait-il écrire pour avoir les mêmes garanties ?
-Ici, on a seulement des `assert` sur le nombre de lignes et les colonnes, et un `groupBy` pour vérifier qu'il n'y a plus de doublons. Pour avoir les mêmes garanties, il faudrait écrire nous-mêmes un contrôle pour chaque test : `groupBy().count() > 1` pour unique, un filtre sur `isNull()` pour not_null, `isin()` pour accepted_values et une jointure `left_anti` vers les utilisateurs pour relationships, et les lancer à chaque exécution.
+### The dbt lab validates the silver layer with the `unique`, `not_null`, `accepted_values` and `relationships` tests. What did this lab use instead, and what would you need to write to get the same guarantees?
+Here, we only have `assert`s on the row count and the columns, and a `groupBy` to check there are no duplicates left. To get the same guarantees, we would have to write a check for each test ourselves: `groupBy().count() > 1` for unique, a filter on `isNull()` for not_null, `isin()` for accepted_values and a `left_anti` join to the users for relationships, and run them on every execution.
 
-### `ref()` et `source()` donnent à dbt le graphe des dépendances. Qu'est-ce qui joue ce rôle dans le notebook ?
-Les variables Python et l'ordre d'exécution du code : `stg_users` est construit à partir de `users_typed`, qui vient de `users_bronze`. Mais il n'y a pas de graphe explicite : c'est à nous d'exécuter les cellules dans le bon ordre, et rien ne vérifie les dépendances.
+### `ref()` and `source()` give dbt the dependency graph of the models. What plays this role in the notebook?
+The Python variables and the order the code runs in: `stg_users` is built from `users_typed`, which comes from `users_bronze`. But there is no explicit graph: it's up to us to run the cells in the right order, and nothing checks the dependencies.
 
-### Pourquoi les temps de build avec `dbt build` et avec les cellules du lab ne sont pas directement comparables ?
-dbt ne fait que créer des vues et lancer les tests, alors que Spark calcule vraiment les données et les écrit en Parquet et en Iceberg sur S3. En plus, Spark doit démarrer une JVM et charger le package Iceberg, et avec si peu de données le temps est surtout du temps de démarrage, pas du calcul.
+### Compare the time to build the silver layer with `dbt build` and with the cells of this lab. Why are these numbers not directly comparable?
+dbt only creates views and runs the tests, while Spark really computes the data and writes it as Parquet and Iceberg on S3. Also, Spark has to start a JVM and load the Iceberg package, and with so little data the time is mostly startup time, not computation.
 
-### dbt avec DuckDB ou Spark : batch quotidien de 10 Go, batch de 10 To, équipe d'analystes qui ne connaissent que SQL ?
-10 Go : dbt avec DuckDB, une seule machine suffit et c'est plus simple. 10 To : Spark sur un cluster, car ça ne tient plus sur une machine. Des analystes qui ne connaissent que SQL : dbt, avec ses modèles, tests et documentation en SQL (avec DuckDB, ou avec l'adaptateur dbt-spark si les données sont grosses).
+### For each of these cases, would you choose dbt with DuckDB or Spark: a daily batch of 10 GB, a daily batch of 10 TB, a team of analysts who only know SQL?
+10 GB: dbt with DuckDB, one machine is enough and it's simpler. 10 TB: Spark on a cluster, because it doesn't fit on one machine anymore. Analysts who only know SQL: dbt, with its models, tests and documentation in SQL (with DuckDB, or with the dbt-spark adapter if the data is big).
 
 ## Note
-Avec 2 CPU et 2 Go de mémoire, le shell PySpark plantait pendant le calcul. J'ai recréé le service vscode-pyspark avec les ressources demandées par le lab (limits : 4000m CPU, 4000Mi de mémoire) et tout est passé.
+With 2 CPUs and 2 GB of memory, the PySpark shell crashed during the computation. I recreated the vscode-pyspark service with the resources asked in the lab (limits: 4000m CPU, 4000Mi memory) and everything worked.

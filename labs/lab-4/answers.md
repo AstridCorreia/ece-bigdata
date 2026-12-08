@@ -1,57 +1,53 @@
-# Lab 4 - Bronze to Silver avec dbt et DuckDB
+# Lab 4 - Bronze to silver with dbt and DuckDB
 
 ## Bronze layer
 
-### Quel est l'intérêt de laisser les CSV bronze intacts si on trouve un bug dans une transformation six mois plus tard ?
-On a toujours les données brutes d'origine. Il suffit de corriger le modèle et de relancer dbt pour reconstruire la couche silver, sans avoir à récupérer les données une deuxième fois à la source.
+### The bronze CSV files are left untouched. What is the benefit when a bug is found in a transformation, six months later?
+We still have the original raw data. We just fix the model and run dbt again to rebuild the silver layer, without having to get the data from the source a second time.
 
-### La source relit tout le fichier à chaque requête. Quel format et quelle organisation choisir si les commandes arrivaient toutes les heures pendant des années ?
-Du Parquet partitionné par date (par exemple un dossier par jour ou par mois). On ne lit que les colonnes utiles, les fichiers sont compressés, et avec un filtre sur la date on ne lit que les partitions concernées. On peut aussi utiliser un modèle incrémental dbt pour ne traiter que les nouvelles données.
+### The source reads the whole file on every query. Which other format and layout would you choose if the orders were ingested every hour for years?
+Parquet partitioned by date (for example one folder per day or per month). We only read the useful columns, the files are compressed, and with a filter on the date we only read the matching partitions. We could also use an incremental dbt model to only process the new data.
 
 ## Build
 
-### Les modèles silver sont des vues. Que se passe-t-il quand on interroge une vue, et quand est-elle préférable à une table ?
-Une vue ne stocke pas les données, seulement la requête. À chaque fois qu'on l'interroge, DuckDB relit les CSV sur S3 et refait toute la transformation. C'est bien quand les données sont petites, changent souvent ou sont peu interrogées, car on a toujours la dernière version et rien n'est stocké en double. Une table est mieux quand on l'interroge souvent ou que la transformation est lourde.
+### The silver models are views. What happens when a view is queried, and when is it preferable to a table?
+A view doesn't store the data, only the query. Every time it's queried, DuckDB reads the CSVs on S3 again and redoes the whole transformation. It's fine when the data is small, changes often or is rarely queried, because we always get the latest version and nothing is stored twice. A table is better when it's queried often or when the transformation is heavy.
 
-### Un UUID est stocké sur 16 octets. Combien d'octets utilise sa représentation en VARCHAR ?
-36 octets : 32 caractères hexadécimaux et 4 tirets, 1 octet par caractère. C'est plus de 2 fois plus que le type UUID.
+### `UUID` values are stored in 16 bytes. How many bytes does the `VARCHAR` representation use?
+36 bytes: 32 hexadecimal characters and 4 dashes, 1 byte per character. That's more than twice the `UUID` type.
 
 ## Data tests
 
-### Résultats
-Les 14 tests génériques et le test `assert_orders_have_users` passent : toutes les commandes pointent vers un utilisateur existant, il n'y avait donc pas d'échec à analyser avec `--store-failures`.
-Le test `assert_orders_after_user_birth` échoue avec 288 lignes : les commandes datent de 2020, mais Faker génère les dates de naissance par rapport à la date d'aujourd'hui, donc certains utilisateurs sont "nés" après leur première commande. Avec `severity='warn'`, le test passe en avertissement : PASS=14, WARN=1, ERROR=0.
+### Results
+The 14 generic tests and the `assert_orders_have_users` test pass: every order points to an existing user, so there was no failure to analyse with `--store-failures`.
+The `assert_orders_after_user_birth` test fails with 288 rows: the orders are from 2020, but Faker generates the birthdates relative to today's date, so some users are "born" after their first order. With `severity='warn'`, the test becomes a warning: PASS=14, WARN=1, ERROR=0.
 
-### Quelle stratégie choisir pour un dashboard sur l'âge des clients ? Pour un dashboard des ventes par région ?
-Pour l'âge, je remplacerais les dates de naissance invalides par NULL (ou j'exclurais ces clients), sinon on affiche des âges faux, voire négatifs. Pour les ventes par région, la date de naissance n'est pas utilisée, donc on garde toutes les commandes et on laisse le test en warning pour surveiller le problème.
+### Which strategy would you choose for a dashboard displaying the age of the customers? For a dashboard displaying the sales per region?
+For the age, I would replace the invalid birthdates with NULL (or exclude these customers), otherwise we show wrong ages, even negative ones. For the sales per region, the birthdate is not used, so we keep all the orders and leave the test as a warning to keep an eye on the problem.
 
-### Les adresses associent des États à des codes postaux aléatoires (KY 01352 par exemple). Quel test le détecterait, et avec quelles données de référence ?
-Un test singulier qui vérifie que le code postal correspond bien à l'État. Il faut une table de référence qui donne, pour chaque État, les plages ou les préfixes de codes postaux valides (par exemple les 3 premiers chiffres, publiés par l'USPS). Le test renvoie les utilisateurs dont le préfixe du code postal n'est pas dans la plage de leur État.
+### The addresses associate states with random zip codes, `KY 01352` for example. Which test would detect it, and which reference data would it require?
+A singular test that checks that the zip code matches the state. It needs a reference table that gives, for each state, the valid zip code ranges or prefixes (for example the first 3 digits, published by the USPS). The test returns the users whose zip code prefix is not in the range of their state.
 
 ### Note
-Le `silver.yml` de l'énoncé fait référence à `ref('states')`, qui n'existait pas dans le projet. J'ai d'abord essayé de le créer comme seed, mais le chargement du seed plantait avec dbt-duckdb. Je l'ai donc créé comme modèle SQL dans `models/reference/states.sql`, avec la liste des codes des États, de DC, des territoires et des régions militaires (AA, AE, AP).
-MD
+The `silver.yml` of the instructions refers to `ref('states')`, which didn't exist in the project. I first tried to create it as a seed, but loading the seed crashed with dbt-duckdb. So I created it as a SQL model in `models/reference/states.sql`, with the list of the state codes, DC, the territories and the military regions (AA, AE, AP).
 
-## Export de la couche silver en Parquet
+## Silver layer export to Parquet
 
-`stg_users` et `stg_orders` ont été exportés sur S3 dans `silver/dbt/users.parquet` (7 Ko) et `silver/dbt/orders.parquet` (72 Ko). On peut les interroger directement avec `read_parquet`, par exemple 30 femmes et 20 hommes dans `users.parquet`.
+`stg_users` and `stg_orders` were exported to S3 in `silver/dbt/users.parquet` (7 KB) and `silver/dbt/orders.parquet` (72 KB). We can query them directly with `read_parquet`, for example 30 women and 20 men in `users.parquet`.
 
-### Exercice : comparer `orders.parquet` avec `main_silver.stg_orders`
-Les deux contiennent 2829 lignes, et un `EXCEPT` dans les deux sens renvoie 0 ligne : le fichier Parquet contient exactement les mêmes données que la vue.
-La différence, c'est que la vue refait la transformation à partir du CSV bronze à chaque requête (matérialisation logique), alors que le Parquet stocke le résultat une fois pour toutes (matérialisation physique). Si le CSV bronze change, la vue le voit tout de suite, mais le Parquet reste à l'ancienne version tant qu'on ne refait pas l'export.
-MD
+### Exercise: compare `orders.parquet` with `main_silver.stg_orders`
+Both have 2829 rows, and an `EXCEPT` in both directions returns 0 rows: the Parquet file contains exactly the same data as the view.
+The difference is that the view redoes the transformation from the bronze CSV on every query (logical materialization), while the Parquet stores the result once and for all (physical materialization). If the bronze CSV changes, the view sees it right away, but the Parquet stays on the old version until we export it again.
 
-## Exercices
+## Exercises
 
-### 1. Colonne `username_normalized`
-J'ai ajouté `lower(trim(username)) as username_normalized` dans `stg_users`. La colonne est documentée dans `silver.yml` avec deux tests, `not_null` et `unique` : chaque utilisateur doit avoir un username normalisé, et deux utilisateurs ne doivent pas avoir le même une fois les majuscules et les espaces enlevés. Les deux tests passent.
+### 1. `username_normalized` column
+I added `lower(trim(username)) as username_normalized` in `stg_users`. The column is documented in `silver.yml` with two tests, `not_null` and `unique`: every user must have a normalized username, and two users must not have the same one once the capital letters and spaces are removed. Both tests pass.
 
+### 2. Order validation
+Two of the three checks already existed with generic tests: `accepted_values` on `product` checks that the product is in the expected list, and `relationships` on `user_id` checks that each user exists in `stg_users` (plus the singular test `assert_orders_have_users`).
+To check that `quantity` is positive, there is no built-in generic test in dbt, so I wrote a singular test `assert_orders_quantity_positive` that returns the orders with `quantity <= 0`. It passes.
 
-### 2. Validation des commandes
-Deux des trois vérifications existaient déjà avec des tests génériques : `accepted_values` sur `product` vérifie que le produit est dans la liste attendue, et `relationships` sur `user_id` vérifie que chaque utilisateur existe dans `stg_users` (avec en plus le test singulier `assert_orders_have_users`).
-Pour vérifier que `quantity` est positive, il n'y a pas de test générique intégré dans dbt, donc j'ai écrit un test singulier `assert_orders_quantity_positive` qui renvoie les commandes avec `quantity <= 0`. Il passe.
-
-### 3. Dates de naissance invalides
-Dans `stg_users`, j'ai ajouté une CTE `first_orders` qui calcule la date de la première commande de chaque utilisateur à partir de `ref('stg_orders')`. Si la date de naissance est après cette première commande, `birthdate` est remplacée par NULL et `birthdate_is_valid` vaut false, sinon on garde la date et la colonne vaut true. La nouvelle colonne a des tests `not_null` et `accepted_values` (true/false).
-Résultat : 5 utilisateurs sur 50 ont une date de naissance invalide. Comme leurs dates sont maintenant à NULL, `assert_orders_after_user_birth` ne trouve plus aucune commande avant la naissance : j'ai donc enlevé le `severity='warn'` et le test passe à nouveau comme un vrai test bloquant.
-
+### 3. Invalid birthdates
+In `stg_users`, I added a `first_orders` CTE that computes the date of the first order of each user from `ref('stg_orders')`. If the birthdate is after this first order, `birthdate` is replaced with NULL and `birthdate_is_valid` is false, otherwise we keep the date and the column is true. The new column has `not_null` and `accepted_values` (true/false) tests.
+Result: 5 users out of 50 have an invalid birthdate. Since their dates are now NULL, `assert_orders_after_user_birth` doesn't find any order before the birth anymore: so I removed the `severity='warn'` and the test passes again as a real blocking test.
